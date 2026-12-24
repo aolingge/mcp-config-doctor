@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 const secretPatterns = [
@@ -314,10 +315,17 @@ export function formatText(report) {
   return lines.join('\n')
 }
 
+function markdownCell(value) {
+  return String(value ?? '')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('|', '\\|')
+    .replace(/\r\n?|\n/g, '<br>')
+}
+
 export function formatMarkdown(report) {
   const title = report.title ?? 'MCP Config Doctor'
   const rows = report.results
-    .map((result) => `| ${result.status} | ${result.check} | ${result.message} | ${result.fix ?? ''} |`)
+    .map((result) => `| ${[result.status, result.check, result.message, result.fix].map(markdownCell).join(' | ')} |`)
     .join('\n')
   return `# ${title} Report
 
@@ -349,7 +357,15 @@ export function formatAnnotations(report) {
     .join('\n')
 }
 
+function sarifFileUri(file) {
+  if (path.isAbsolute(file)) return pathToFileURL(file).href
+  // Windows accepts either separator; on POSIX a backslash is filename data.
+  const segments = file.split(path.sep === '\\' ? /[\\/]/ : '/')
+  return segments.map(encodeURIComponent).join('/')
+}
+
 export function formatSarif(report) {
+  const uri = sarifFileUri(report.file)
   return {
     version: '2.1.0',
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
@@ -362,7 +378,7 @@ export function formatSarif(report) {
             ruleId: result.check,
             level: result.status === 'FAIL' ? 'error' : 'warning',
             message: { text: result.fix ? `${result.message} Fix: ${result.fix}` : result.message },
-            locations: [{ physicalLocation: { artifactLocation: { uri: report.file } } }],
+            locations: [{ physicalLocation: { artifactLocation: { uri } } }],
           })),
       },
     ],
