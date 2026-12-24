@@ -99,7 +99,7 @@ export function loadConfig(configPath) {
   const raw = fs.readFileSync(configPath, 'utf8')
   return {
     raw,
-    json: JSON.parse(raw),
+    json: JSON.parse(raw.replace(/^\uFEFF/, '')),
   }
 }
 
@@ -331,10 +331,21 @@ ${rows}
 `
 }
 
+function annotationData(value) {
+  return String(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
+}
+
+function annotationProperty(value) {
+  return annotationData(value).replaceAll(':', '%3A').replaceAll(',', '%2C')
+}
+
 export function formatAnnotations(report) {
   return report.results
     .filter((result) => result.status !== 'PASS')
-    .map((result) => `::warning file=${report.file},title=${result.check}::${result.message}${result.fix ? ` Fix: ${result.fix}` : ''}`)
+    .map((result) => {
+      const message = result.fix ? `${result.message} Fix: ${result.fix}` : result.message
+      return `::warning file=${annotationProperty(report.file)},title=${annotationProperty(result.check)}::${annotationData(message)}`
+    })
     .join('\n')
 }
 
