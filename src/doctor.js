@@ -144,27 +144,36 @@ function redactText(text) {
     .replace(assignmentSecretPattern, '$1=[REDACTED]')
 }
 
+const MAX_PROFILE_FILES = 120
+
 function listReadableFiles(root) {
   const files = []
   function visit(directory) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const fullPath = path.join(directory, entry.name)
       if (entry.isDirectory()) visit(fullPath)
-      else if (entry.isFile() && /\.(md|txt|json|ya?ml|log|env|js|ts)$/i.test(fullPath)) files.push(fullPath)
-      if (files.length >= 120) return
+      else if (entry.isFile() && /\.(md|txt|json|ya?ml|log|env|js|ts)$/i.test(fullPath)) {
+        if (files.length === MAX_PROFILE_FILES) {
+          throw new Error(`Directory contains more than ${MAX_PROFILE_FILES} supported files. Choose a smaller directory.`)
+        }
+        files.push(fullPath)
+      }
     }
   }
   visit(root)
   return files
 }
 
-function readTarget(target) {
-  const stat = fs.statSync(target)
-  if (!stat.isDirectory()) return fs.readFileSync(target, 'utf8')
-
-  return listReadableFiles(target)
-    .map((file) => `\n--- ${path.relative(target, file)} ---\n${fs.readFileSync(file, 'utf8')}`)
-    .join('\n')
+function diagnoseDirectory(target, profile) {
+  // Headings help readers locate a file; they are not evidence of its contents.
+  const parts = listReadableFiles(target).map(file => ({
+    name: path.relative(target, file),
+    body: fs.readFileSync(file, 'utf8'),
+  }))
+  const evidence = parts.map(({ body }) => body).join('\n---\n')
+  const report = diagnoseProfileText(evidence, target, profile)
+  const labeled = parts.map(({ name, body }) => `\n--- ${name} ---\n${body}`).join('\n')
+  return { ...report, redacted: redactText(labeled) }
 }
 
 export function diagnoseProfileText(text, target = '<inline>', profile = 'manifest') {
@@ -190,8 +199,8 @@ export function diagnoseProfileText(text, target = '<inline>', profile = 'manife
 export function diagnoseProfile(target, profile = 'manifest') {
   const config = profileChecks[profile]
   if (!config) throw new Error(`Unknown profile "${profile}". Use one of: ${PROFILE_NAMES.join(', ')}`)
-  const text = config.readTarget ? readTarget(target) : fs.readFileSync(target, 'utf8')
-  return diagnoseProfileText(text, target, profile)
+  if (config.readTarget && fs.statSync(target).isDirectory()) return diagnoseDirectory(target, profile)
+  return diagnoseProfileText(fs.readFileSync(target, 'utf8'), target, profile)
 }
 
 export function diagnoseConfig(configPath, options = {}) {
