@@ -92,8 +92,9 @@ try {
   else if (args.annotations) console.log(formatAnnotations(report))
   else console.log(formatText(report))
 
-  process.exit(report.score >= args.minScore ? 0 : 1)
+  // A pipe can still have buffered output, so let Node drain it before exiting.
+  process.exitCode = report.score >= args.minScore ? 0 : 1
 } catch (error) {
   console.error(`mcp-config-doctor: ${error.message}`)
-  process.exit(2)
+  process.exitCode = 2
 }
