@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseJsonc } from './jsonc.js'
 import { runProtocolProbe, validateProbeOptions } from './probe.js'
@@ -100,7 +101,7 @@ export function loadConfig(configPath, options = {}) {
     || /\/(?:\.vscode|Code(?: - Insiders)?\/User(?:\/profiles\/[^/]+)?)\/mcp\.json$/i.test(normalized)
   return {
     raw,
-    json: jsonc ? parseJsonc(raw) : JSON.parse(raw),
+    json: jsonc ? parseJsonc(raw) : JSON.parse(raw.replace(/^\uFEFF/, '')),
     format: jsonc ? 'JSONC' : 'JSON',
   }
 }
@@ -219,14 +220,20 @@ function redactText(text) {
   return redactReportText(text)
 }
 
+const MAX_PROFILE_FILES = 120
+
 function listReadableFiles(root) {
   const files = []
   function visit(directory) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const fullPath = path.join(directory, entry.name)
       if (entry.isDirectory()) visit(fullPath)
-      else if (entry.isFile() && /\.(md|txt|json|ya?ml|log|env|js|ts)$/i.test(fullPath)) files.push(fullPath)
-      if (files.length >= 120) return
+      else if (entry.isFile() && /\.(md|txt|json|ya?ml|log|env|js|ts)$/i.test(fullPath)) {
+        if (files.length === MAX_PROFILE_FILES) {
+          throw new Error(`Directory contains more than ${MAX_PROFILE_FILES} supported files. Choose a smaller directory.`)
+        }
+        files.push(fullPath)
+      }
     }
   }
   visit(root)
@@ -241,13 +248,16 @@ function readTarget(target) {
   }
 
   const parts = listReadableFiles(target).map((file) => ({
-    heading: `\n--- ${path.relative(target, file)} ---\n`,
-    raw: fs.readFileSync(file, 'utf8'),
+    name: path.relative(target, file),
+    body: fs.readFileSync(file, 'utf8'),
   }))
-  return {
-    raw: parts.map(({ heading, raw }) => heading + raw).join('\n'),
-    redacted: parts.map(({ heading, raw }) => redactText(heading) + redactText(raw)).join('\n'),
-  }
+  // Headings help readers locate a file; they are not evidence of its contents.
+  const evidence = parts.map(({ body }) => body).join('\n---\n')
+  // Redact each structured file before joining so JSON credentials stay parseable.
+  const redacted = parts
+    .map(({ name, body }) => redactText(`\n--- ${name} ---\n`) + redactText(body))
+    .join('\n')
+  return { raw: evidence, redacted }
 }
 
 export function diagnoseProfileText(text, target = '<inline>', profile = 'manifest') {
@@ -452,11 +462,18 @@ export function formatText(report) {
   return lines.join('\n')
 }
 
+function markdownCell(value) {
+  return String(value ?? '')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('|', '\\|')
+    .replace(/\r\n?|\n/g, '<br>')
+}
+
 export function formatMarkdown(report) {
   report = redactReport(report)
   const title = report.title ?? 'MCP Config Doctor'
   const rows = report.results
-    .map((result) => `| ${result.status} | ${result.check} | ${result.message} | ${result.fix ?? ''} |`)
+    .map((result) => `| ${[result.status, result.check, result.message, result.fix].map(markdownCell).join(' | ')} |`)
     .join('\n')
   return `# ${title} Report
 
@@ -470,16 +487,35 @@ ${rows}
 `
 }
 
+function annotationData(value) {
+  return String(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
+}
+
+function annotationProperty(value) {
+  return annotationData(value).replaceAll(':', '%3A').replaceAll(',', '%2C')
+}
+
 export function formatAnnotations(report) {
   report = redactReport(report)
   return report.results
     .filter((result) => result.status !== 'PASS')
-    .map((result) => `::warning file=${report.file},title=${result.check}::${result.message}${result.fix ? ` Fix: ${result.fix}` : ''}`)
+    .map((result) => {
+      const message = result.fix ? `${result.message} Fix: ${result.fix}` : result.message
+      return `::warning file=${annotationProperty(report.file)},title=${annotationProperty(result.check)}::${annotationData(message)}`
+    })
     .join('\n')
+}
+
+function sarifFileUri(file) {
+  if (path.isAbsolute(file)) return pathToFileURL(file).href
+  // Windows accepts either separator; on POSIX a backslash is filename data.
+  const segments = file.split(path.sep === '\\' ? /[\\/]/ : '/')
+  return segments.map(encodeURIComponent).join('/')
 }
 
 export function formatSarif(report) {
   report = redactReport(report)
+  const uri = sarifFileUri(report.file)
   return {
     version: '2.1.0',
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
@@ -492,7 +528,7 @@ export function formatSarif(report) {
             ruleId: result.check,
             level: result.status === 'FAIL' ? 'error' : 'warning',
             message: { text: result.fix ? `${result.message} Fix: ${result.fix}` : result.message },
-            locations: [{ physicalLocation: { artifactLocation: { uri: report.file } } }],
+            locations: [{ physicalLocation: { artifactLocation: { uri } } }],
           })),
       },
     ],

@@ -28,6 +28,10 @@ Use exit codes as automation boundaries:
 - `1`: the check ran, but the score is below the threshold.
 - `2`: the command failed because of invalid input, missing files, or unsupported options.
 
+## Directory profiles
+
+`permission-matrix` and `server-smoke` can check a file or directory. Directory scores use file contents, not filenames or parent folder names; the redacted report still labels each file. Only supported `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.log`, `.env`, `.js` and `.ts` files count toward the limit. Up to 120 are supported per directory tree. With more, the CLI exits 2 without a partial score; narrow the target and rerun. These are documentation signals, not actual permission enforcement or a live server test.
+
 ## Agent Workflow
 
 1. Run the gate before handing a repository to an AI coding agent.
